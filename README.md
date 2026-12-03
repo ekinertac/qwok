@@ -70,7 +70,11 @@ qwok restart <name>
 qwok logs <name> [-f]
 qwok open <name>                # open the app's URL in your browser
 qwok rm <name> [--keep-file]
+qwok enable <name>              # launchd keeps it running; see "Surviving a reboot" below
+qwok disable <name>
 ```
+
+`qwok list -l` adds a `MANAGED` column (`launchd` for enabled apps). The default columns do not change.
 
 `add` writes a `.qwok.toml` in the project and an entry in the global registry:
 
@@ -107,6 +111,34 @@ If the app is a server with its own address (launchd, Docker, another host), add
 type = "app"
 url  = "https://my-server.example:8443"
 ```
+
+### Surviving a reboot: `qwok enable`
+
+A plain `qwok run` is detached and gone after a reboot or a crash; qwok does not restart anything. For an app
+that must stay up, `qwok enable <name>` writes a LaunchAgent (`~/Library/LaunchAgents/dev.qwok.<name>.plist`)
+and loads it, so launchd starts the app at login and restarts it after a crash (at most once every 30 s).
+qwok still runs no process of its own: launchd is the supervisor, and only for apps you enable.
+
+```sh
+qwok enable myapp      # write the job and load it; run again after changing cmd, env or PATH
+qwok stop myapp        # unload it (a KeepAlive job cannot be stopped any other way); `qwok run` loads it again
+qwok disable myapp     # unload and delete the job
+```
+
+Everything else keeps working on an enabled app: `run`, `stop`, `restart`, `kill`, `logs`, `list` (status comes
+from `launchctl print`, never from a file) and `rm` (which also removes the job).
+
+Limits to know:
+
+- **A web app needs `app_port`** in `.qwok.toml`. An enabled app runs outside portless, because portless's proxy
+  needs `sudo` to start and a launchd job cannot type a password. It is reached on `http://127.0.0.1:<app_port>`,
+  not on a `.localhost` name, and `PORT` is set for it.
+- **At login, not at boot.** A user LaunchAgent loads when you log in. Tailscale or other services may not be
+  up yet; an app that exits because of that is started again 30 s later.
+- **PATH is captured at enable time**, and the command is resolved to an absolute path, because launchd has no
+  shell and a minimal `PATH`.
+- `enable` stops a copy that `qwok run` started, so the two do not fight for the port.
+- The log is appended to, not truncated at each start (`qwok logs` reads the same file).
 
 ### A note on ports (web apps)
 

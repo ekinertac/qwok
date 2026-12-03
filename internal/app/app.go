@@ -18,6 +18,7 @@ import (
 	"syscall"
 
 	"github.com/ekinertac/qwok/internal/convention"
+	"github.com/ekinertac/qwok/internal/launchd"
 	"github.com/ekinertac/qwok/internal/portless"
 	"github.com/ekinertac/qwok/internal/process"
 	"github.com/ekinertac/qwok/internal/registry"
@@ -32,6 +33,7 @@ type Status struct {
 	Running bool
 	URL     string // from portless for web, from .qwok.toml for app (may be empty)
 	Port    int    // from portless route store, 0 if unknown/not routed
+	Managed bool   // supervised by launchd (`qwok enable`); status then comes from launchctl
 }
 
 // AddOptions carries the explicit registration inputs (no auto-detection).
@@ -88,8 +90,17 @@ func resolve(name string) (registry.Entry, *convention.Convention, error) {
 	return entry, conv, nil
 }
 
-// Running reports whether the app's hint PID is currently alive.
+// Running reports whether the app is alive: asked of launchd for an enabled app,
+// otherwise whether the hint PID is currently alive.
 func Running(name string) bool {
+	if launchd.Enabled(name) {
+		return launchd.StatusOf(name).Running
+	}
+	return legacyRunning(name)
+}
+
+// legacyRunning is the detached-launch check (`qwok run` without `enable`).
+func legacyRunning(name string) bool {
 	return process.IsAlive(process.ReadPID(state.PIDPath(name)))
 }
 
@@ -128,6 +139,9 @@ func Run(name string, force bool) (string, error) {
 		return "", err
 	}
 	isApp := conv.Type == convention.TypeApp
+	if launchd.Enabled(name) {
+		return runManaged(name, conv, force)
+	}
 	if Running(name) {
 		if !force {
 			if isApp {
@@ -194,11 +208,20 @@ func List() ([]Status, error) {
 	for _, name := range reg.Names() {
 		path := reg.Apps[name].Path
 		s := Status{Name: name, Path: path, Type: convention.TypeWeb}
+		s.Managed = launchd.Enabled(name)
 		s.Running = Running(name)
 		// app-type apps have no portless route; their URL is the one they name, if any.
 		if conv, err := convention.Load(path); err == nil && conv.Type == convention.TypeApp {
 			s.Type = convention.TypeApp
 			s.URL = conv.URL
+		} else if s.Managed {
+			// An enabled web app runs on its pinned port, outside portless: no route to read.
+			if conv != nil && conv.AppPort > 0 {
+				s.URL = managedURL(conv.AppPort)
+				if s.Running {
+					s.Port = conv.AppPort
+				}
+			}
 		} else {
 			s.URL = portless.URL(name, path)
 			if s.Running {
@@ -214,11 +237,30 @@ func List() ([]Status, error) {
 
 // Stop sends SIGTERM to the app's process group so portless can deregister its
 // route and the dev server can exit cleanly.
-func Stop(name string) error { return signal(name, syscall.SIGTERM) }
+//
+// For an enabled app this is `launchctl bootout`: unloading is the only way to
+// stop a KeepAlive job (a plain stop would just be restarted). It stays stopped
+// until `qwok run` or the next login.
+func Stop(name string) error {
+	if launchd.Enabled(name) {
+		return stopManaged(name)
+	}
+	return signal(name, syscall.SIGTERM)
+}
 
 // Kill sends SIGKILL to the process group for a wedged process. portless's
-// dead-PID filter reclaims the route on its next read.
-func Kill(name string) error { return signal(name, syscall.SIGKILL) }
+// dead-PID filter reclaims the route on its next read. An enabled app gets the
+// signal from launchd first, then is unloaded so it is not restarted.
+func Kill(name string) error {
+	if launchd.Enabled(name) {
+		if !launchd.StatusOf(name).Running {
+			return fmt.Errorf("app %q is not running", name)
+		}
+		_ = launchd.Signal(name, "SIGKILL")
+		return launchd.Bootout(name)
+	}
+	return signal(name, syscall.SIGKILL)
+}
 
 func signal(name string, sig syscall.Signal) error {
 	pid := process.ReadPID(state.PIDPath(name))
@@ -235,6 +277,13 @@ func signal(name string, sig syscall.Signal) error {
 
 // Restart stops (if running) then runs.
 func Restart(name string) (string, error) {
+	if launchd.Enabled(name) {
+		_, conv, err := resolve(name)
+		if err != nil {
+			return "", err
+		}
+		return runManaged(name, conv, true)
+	}
 	if Running(name) {
 		if err := Stop(name); err != nil {
 			return "", err
@@ -265,6 +314,9 @@ func URL(name string) (string, error) {
 		}
 		return "", fmt.Errorf("%q is a desktop app (type=app) — it has no URL to open", name)
 	}
+	if launchd.Enabled(name) && conv.AppPort > 0 {
+		return managedURL(conv.AppPort), nil
+	}
 	return portless.URL(name, entry.Path), nil
 }
 
@@ -279,7 +331,9 @@ func Remove(name string, keepFile bool) error {
 	if !ok {
 		return fmt.Errorf("unknown app %q", name)
 	}
-	if Running(name) {
+	if launchd.Enabled(name) {
+		_ = Disable(name) // a removed app must not come back at the next login
+	} else if Running(name) {
 		_ = Stop(name)
 	}
 	if !keepFile {

@@ -3,7 +3,7 @@
 //
 // It is deliberately thin — all policy lives in internal/app so it can be tested
 // without a TTY. Subcommands map 1:1 to app functions:
-//   add · run · list/ls · stop · kill · restart · logs · open · rm
+//   add · run · list/ls · stop · kill · restart · logs · open · rm · enable · disable
 //
 // See AGENTS.md and docs/superpowers/specs/2026-06-26-qwok-design.md for the
 // architecture this serves.
@@ -25,13 +25,16 @@ Usage:
   qwok add <name> --cmd "<command>" [--app] [--cwd <dir>] [--app-port N] [--env K=V ...]
                                  (--app = desktop/non-web: run directly, no portless/URL)
   qwok run [<name>] [--force]    (no name: infer from .qwok.toml in the current dir)
-  qwok list                       (alias: ls)
-  qwok stop <name>                graceful SIGTERM
+  qwok list [-l]                  (alias: ls; -l adds a MANAGED column)
+  qwok stop <name>                graceful SIGTERM (enabled app: unload from launchd)
   qwok kill <name>                forceful SIGKILL
   qwok restart <name>
   qwok logs <name> [-f]
   qwok open <name>                open https://<name>.localhost
   qwok rm <name> [--keep-file]
+  qwok enable <name>              keep it running: launchd starts it at login and restarts it on a crash
+                                 (a web app needs app_port in .qwok.toml)
+  qwok disable <name>             stop and remove the launchd job
 `
 
 func main() {
@@ -60,6 +63,10 @@ func main() {
 		err = cmdOpen(args)
 	case "rm", "remove":
 		err = cmdRemove(args)
+	case "enable":
+		err = cmdEnable(args, true)
+	case "disable":
+		err = cmdEnable(args, false)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -143,7 +150,12 @@ func cmdRun(args []string) error {
 	return nil
 }
 
-func cmdList(_ []string) error {
+func cmdList(args []string) error {
+	fs := newFlagSet("list")
+	long := fs.Bool("l", false, "add a MANAGED column (launchd) ")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	rows, err := app.List()
 	if err != nil {
 		return err
@@ -153,7 +165,12 @@ func cmdList(_ []string) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tTYPE\tSTATUS\tURL\tPORT")
+	// The default columns are a stable contract (people parse them); new data goes behind -l.
+	head := "NAME\tTYPE\tSTATUS\tURL\tPORT"
+	if *long {
+		head += "\tMANAGED"
+	}
+	fmt.Fprintln(w, head)
 	for _, s := range rows {
 		status := "stopped"
 		port := ""
@@ -167,9 +184,44 @@ func cmdList(_ []string) error {
 		if url == "" { // app-type has no URL
 			url = "—"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, s.Type, status, url, port)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s", s.Name, s.Type, status, url, port)
+		if *long {
+			managed := "—"
+			if s.Managed {
+				managed = "launchd"
+			}
+			fmt.Fprintf(w, "\t%s", managed)
+		}
+		fmt.Fprintln(w)
 	}
 	return w.Flush()
+}
+
+func cmdEnable(args []string, on bool) error {
+	verb := "disable"
+	if on {
+		verb = "enable"
+	}
+	fs := newFlagSet(verb)
+	name, rest := takeName(fs, args)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if name == "" {
+		return fmt.Errorf("usage: qwok %s <name>", verb)
+	}
+	if on {
+		if err := app.Enable(name); err != nil {
+			return err
+		}
+		fmt.Printf("enabled %q: launchd keeps it running (starts at login, restarts after a crash)\n", name)
+		return nil
+	}
+	if err := app.Disable(name); err != nil {
+		return err
+	}
+	fmt.Printf("disabled %q\n", name)
+	return nil
 }
 
 func cmdSignal(args []string, which string) error {

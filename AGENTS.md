@@ -17,6 +17,10 @@ background, wrapping **portless** for named `https://<name>.localhost` URLs.
 - **Daemonless.** qwok has no long-running process. `run` detaches a process into
   its own session/process-group and returns. No supervisor, no auto-restart
   (frameworks hot-reload themselves; a supervisor would mask real crashes).
+  The one extension (decided 2026-12-03): `qwok enable <name>` installs a LaunchAgent
+  so **launchd**, the OS's own supervisor, restarts that app after a reboot or crash.
+  It is opt-in per app and qwok still runs nothing itself. Do not add a supervisor
+  to qwok; if an app needs one, it goes through `internal/launchd`.
 - **Status is derived, never stored.** Persist only identity/intent + a PID
   *hint*. "Is it running?" is always answered live via `kill -0` + the route
   table. No `status:` field is ever written to disk.
@@ -29,13 +33,15 @@ background, wrapping **portless** for named `https://<name>.localhost` URLs.
 - `internal/convention` — per-project `.qwok.toml` (`name`, `cmd`, optional `app_port`, `env`).
 - `internal/portless` — locate state dir, parse `routes.json`, build URL, report liveness.
 - `internal/process` — detached launch, signal the process group, PID-hint I/O, liveness.
+- `internal/launchd` — plist rendering and `launchctl` calls for `enable`/`disable`; status of an enabled app comes from `launchctl print`.
 - `internal/state` — XDG runtime paths (logs, pid hints) under `~/.local/state/qwok`.
 - `internal/app` — orchestration composing the above per command.
 
 ## Commands
 
 `add` · `run` · `list`/`ls` · `stop` (SIGTERM group) · `kill` (SIGKILL group) ·
-`restart` · `logs [-f]` · `open` · `rm [--keep-file]`.
+`restart` · `logs [-f]` · `open` · `rm [--keep-file]` · `enable` · `disable`
+(`list -l` adds a MANAGED column; the default `list` columns are a stable contract).
 
 `run` with no name infers the app from the nearest `.qwok.toml` (walks up from
 cwd, self-registers if needed).
