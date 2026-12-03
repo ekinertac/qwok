@@ -76,6 +76,10 @@ qwok disable <name>
 
 `qwok list -l` adds a `MANAGED` column (`launchd` for enabled apps). The default columns do not change.
 
+`qwok list --json` prints a JSON array for other programs, one object per app: `name`, `path`, `type` (`web` or
+`app`), `running` (bool), `url` (empty when there is none), `port` (0 when unknown) and `managed` (bool, launchd).
+Fields are only ever added, never renamed or removed.
+
 `add` writes a `.qwok.toml` in the project and an entry in the global registry:
 
 ```toml

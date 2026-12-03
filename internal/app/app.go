@@ -26,14 +26,16 @@ import (
 )
 
 // Status is a derived snapshot for `list` — never persisted, always computed.
+//
+// The json tags are the contract of `qwok list --json` (other tools read it): add fields, never rename or remove.
 type Status struct {
-	Name    string
-	Path    string
-	Type    string // "web" or "app"
-	Running bool
-	URL     string // from portless for web, from .qwok.toml for app (may be empty)
-	Port    int    // from portless route store, 0 if unknown/not routed
-	Managed bool   // supervised by launchd (`qwok enable`); status then comes from launchctl
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Type    string `json:"type"`    // "web" or "app"
+	Running bool   `json:"running"`
+	URL     string `json:"url"`     // from portless for web, from .qwok.toml for app (may be empty)
+	Port    int    `json:"port"`    // from portless route store, 0 if unknown/not routed
+	Managed bool   `json:"managed"` // supervised by launchd (`qwok enable`); status then comes from launchctl
 }
 
 // AddOptions carries the explicit registration inputs (no auto-detection).

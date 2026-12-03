@@ -10,6 +10,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,7 +26,7 @@ Usage:
   qwok add <name> --cmd "<command>" [--app] [--cwd <dir>] [--app-port N] [--env K=V ...]
                                  (--app = desktop/non-web: run directly, no portless/URL)
   qwok run [<name>] [--force]    (no name: infer from .qwok.toml in the current dir)
-  qwok list [-l]                  (alias: ls; -l adds a MANAGED column)
+  qwok list [-l] [--json]         (alias: ls; -l adds a MANAGED column, --json prints an array)
   qwok stop <name>                graceful SIGTERM (enabled app: unload from launchd)
   qwok kill <name>                forceful SIGKILL
   qwok restart <name>
@@ -153,12 +154,21 @@ func cmdRun(args []string) error {
 func cmdList(args []string) error {
 	fs := newFlagSet("list")
 	long := fs.Bool("l", false, "add a MANAGED column (launchd) ")
+	asJSON := fs.Bool("json", false, "print a JSON array instead of the table")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	rows, err := app.List()
 	if err != nil {
 		return err
+	}
+	if *asJSON { // for other programs: fields are documented in the README and only ever added to
+		if rows == nil {
+			rows = []app.Status{}
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rows)
 	}
 	if len(rows) == 0 {
 		fmt.Println("no apps registered yet — add one with: qwok add <name> --cmd \"<command>\"")

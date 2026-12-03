@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,6 +133,18 @@ func TestStatusAndListComeFromLaunchd(t *testing.T) {
 	}
 	if rows, _ = List(); rows[0].Running || rows[0].Port != 0 {
 		t.Errorf("stopped row = %+v", rows[0])
+	}
+}
+
+// `qwok list --json` is read by other programs (the mini index page): its keys are a contract.
+func TestStatusJSONKeysAreStable(t *testing.T) {
+	b, err := json.Marshal(Status{Name: "a", Path: "/p", Type: "web", Running: true, URL: "http://x", Port: 8, Managed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"name":"a","path":"/p","type":"web","running":true,"url":"http://x","port":8,"managed":true}`
+	if string(b) != want {
+		t.Fatalf("json = %s\nwant   %s", b, want)
 	}
 }
 
